@@ -167,11 +167,11 @@ final class TextConverter {
 
         let bySelection = !completion && !clearAhead && eraseBySelection(count: bsCount, insert: insert)
         // Инжект — вне main, чтобы usleep не голодал event tap.
+        let pasteApp = PasteInsert.bundleIDIfListed(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)   // main thread, before dispatch
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.erase(bsCount, bySelection: bySelection, clearAhead: clearAhead)
-            usleep(Self.eraseInsertGapUs())   // erase→insert gap, see eraseInsertGapUs()
-            self.insertText(insert)
+            self.gapAndInsert(insert, pasteApp: pasteApp)
             Task { @MainActor in self.isConverting = false }
         }
         return true
@@ -226,11 +226,11 @@ final class TextConverter {
         let normalized = Self.normalizedForInsert(insert)
         rslog("replaceTail: del=\(deleteCount)+\(extra) ins=\(insert.count) key=\(repostKey != nil)")
         let bySelection = extra == 0 && eraseBySelection(count: deleteCount, insert: normalized)
+        let pasteApp = PasteInsert.bundleIDIfListed(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)   // main thread, before dispatch
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.erase(deleteCount + extra, bySelection: bySelection)
-            usleep(Self.eraseInsertGapUs())
-            self.insertText(normalized)
+            self.gapAndInsert(normalized, pasteApp: pasteApp)
             if let k = repostKey {
                 usleep(8_000)
                 self.simKey(keyCode: k.code, flags: k.flags)
@@ -455,11 +455,11 @@ final class TextConverter {
         lastConverted = converted
         let bsCount = original.count
         rslog("line convert (terminal buffer): \(original.count)→\(converted.count) chars")
+        let pasteApp = PasteInsert.bundleIDIfListed(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)   // main thread, before dispatch
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.erase(bsCount, bySelection: false)
-            usleep(Self.eraseInsertGapUs())   // erase→insert gap, see eraseInsertGapUs()
-            self.insertText(converted)
+            self.gapAndInsert(converted, pasteApp: pasteApp)
             Task { @MainActor in self.isConverting = false }
         }
         return true
@@ -497,11 +497,11 @@ final class TextConverter {
         isConverting = true
         rslog("case: buffer \(original.count) chars → variant \(idx), bs \(bs)\(clearAhead ? " +fwd" : "")")
         let bySelection = !completion && !clearAhead && eraseBySelection(count: bs, insert: changed)
+        let pasteApp = PasteInsert.bundleIDIfListed(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)   // main thread, before dispatch
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.erase(bs, bySelection: bySelection, clearAhead: clearAhead)
-            usleep(Self.eraseInsertGapUs())
-            self.insertText(changed)
+            self.gapAndInsert(changed, pasteApp: pasteApp)
             Task { @MainActor in self.isConverting = false }
         }
         return true
@@ -748,11 +748,11 @@ final class TextConverter {
             let insert = lastOriginal
             let tmp = lastOriginal; lastOriginal = lastConverted; lastConverted = tmp
             let bySelection = !completion && !clearAhead && eraseBySelection(count: bsCount, insert: insert)
+            let pasteApp = PasteInsert.bundleIDIfListed(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)   // main thread, before dispatch
             injectQueue.async { [weak self] in
                 guard let self else { return }
                 self.erase(bsCount, bySelection: bySelection, clearAhead: clearAhead)
-                usleep(Self.eraseInsertGapUs())
-                self.insertText(insert)
+                self.gapAndInsert(insert, pasteApp: pasteApp)
                 Task { @MainActor in self.isConverting = false }
             }
             return true
@@ -1063,6 +1063,60 @@ final class TextConverter {
             simKey(keyCode: KC.backspace, flags: [])
             usleep(delay)
         }
+    }
+
+    /// Erase→insert gap followed by the insert itself. In apps listed in `ua.pasteInsertApps`
+    /// (Wave) the text goes in as one paste; everywhere else it is the per-character insert.
+    /// pasteApp is the frontmost bundle id captured on the main thread (nil = not listed).
+    nonisolated private func gapAndInsert(_ text: String, pasteApp: String?) {
+        if let app = pasteApp {
+            usleep(PasteInsert.gapUs())
+            pasteInsert(text, app: app)
+        } else {
+            usleep(Self.eraseInsertGapUs())   // erase→insert gap, see eraseInsertGapUs()
+            insertText(text)
+        }
+    }
+
+    /// Main-actor storage for the pasteboard contents saved around a paste insert.
+    private var pasteInsertSaved: [NSPasteboardItem] = []
+
+    /// Wave forwards each keystroke to its backend as a separate async message and letters can
+    /// arrive reordered, so the replacement goes in as ONE Cmd+V. Runs on injectQueue; the
+    /// pasteboard is touched only on the main thread (short main.sync / main.async hops, the
+    /// sleeps stay on injectQueue). The old contents are restored only if the pasteboard
+    /// changeCount still equals the one we set (the user may have copied something meanwhile).
+    nonisolated private func pasteInsert(_ text: String, app: String) {
+        rslog("paste insert: \(text.count) chars, app=\(app)")   // never the text itself
+        let ours: Int = DispatchQueue.main.sync { MainActor.assumeIsolated { self.stagePasteboard(text) } }
+        simKey(keyCode: KC.letterV, flags: .maskCommand)   // marked via makeSource; Cmd only
+        usleep(PasteInsert.restoreDelayUs())
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.restorePasteboard(ifChangeCount: ours) } }
+    }
+
+    /// Saves the general pasteboard (all items and types) and puts `text` on it as a plain
+    /// string. Returns the changeCount after our write.
+    private func stagePasteboard(_ text: String) -> Int {
+        // A clipboard-engine restore may still be pending: finish it so we do not save its
+        // temporary contents as the user's.
+        if clipboardRestoreWork != nil { restoreClipboardNow() }
+        let pb = NSPasteboard.general
+        pasteInsertSaved = snapshotPasteboard(pb)
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        for type in Self.transientTypes { pb.setData(Data(), forType: type) }
+        return pb.changeCount
+    }
+
+    private func restorePasteboard(ifChangeCount ours: Int) {
+        let saved = pasteInsertSaved
+        pasteInsertSaved = []
+        let pb = NSPasteboard.general
+        guard pb.changeCount == ours else {
+            rslog("paste insert: pasteboard changed meanwhile, not restoring")
+            return
+        }
+        writeBackClipboard(saved)
     }
 
     /// Впечатывает строку напрямую (юникод-вставка), без буфера обмена. По символу на нажатие,
