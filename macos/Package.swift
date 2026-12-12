@@ -14,6 +14,11 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("ServiceManagement"),
             ]
-        )
+        ),
+        .testTarget(
+            name: "RuSwitcherTests",
+            dependencies: ["RuSwitcher"],
+            path: "Tests/RuSwitcherTests"
+        ),
     ]
 )

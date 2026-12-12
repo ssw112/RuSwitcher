@@ -9,6 +9,9 @@ struct TypedKey {
     let shift: Bool
     let caps: Bool
     var char: Character? = nil
+    /// Typed with Option held (Option-layer letter such as ы/ъ/э/ё on Ukrainian-PC, or ß on ABC).
+    /// Translation then includes the Option modifier, see DynamicKeyMapping.
+    var option: Bool = false
 }
 
 /// Клавиша с shift — ключ таблиц «клавиша → символ» раскладки (3.5.0b).

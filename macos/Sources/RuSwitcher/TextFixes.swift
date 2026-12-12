@@ -60,7 +60,7 @@ enum TextFixes {
     static func fixNumber(keys: [TypedKey], typed: String, otherChar: (UInt16) -> Character?) -> String? {
         let t = Array(typed)
         guard keys.count == t.count, keys.count >= 3,
-              keys.allSatisfy({ !$0.shift && $0.char == nil }) else { return nil }
+              keys.allSatisfy({ !$0.shift && $0.char == nil && !$0.option }) else { return nil }
         var out = ""
         var sawSeparator = false
         for (i, k) in keys.enumerated() {
@@ -85,7 +85,7 @@ enum TextFixes {
         let t = Array(typed)
         guard keys.count == t.count, t.count >= 5,
               t.allSatisfy({ $0.isLetter }),
-              keys.allSatisfy({ $0.char == nil && !$0.caps }),
+              keys.allSatisfy({ $0.char == nil && !$0.caps && !$0.option }),
               !t.dropFirst().contains(where: { $0.isUppercase }) else { return nil }
         guard !isTypedWord(typed.lowercased()) else { return nil }
         var found: String?

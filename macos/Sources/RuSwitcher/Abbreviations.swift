@@ -68,7 +68,7 @@ enum Abbreviations {
     static func matches(_ typed: [TypedKey], _ pattern: [PatternKey]) -> Bool {
         guard typed.count == pattern.count else { return false }
         for (k, p) in zip(typed, pattern) {
-            guard k.char == nil, k.keyCode == p.code else { return false }
+            guard k.char == nil, !k.option, k.keyCode == p.code else { return false }
             if let s = p.shift, s != k.shift { return false }
         }
         return true

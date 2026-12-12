@@ -322,12 +322,25 @@ enum DynamicKeyMapping {
             return nil
         }
 
+        return convertKeys(keys, sourceData: sourceData, targetData: targetData)
+    }
+
+    /// Pure core of convertKeys: translate keys through two layouts' UCKeyboardLayout data.
+    /// nil if any key cannot be translated (for Option keys: dead key, empty or multi-char result).
+    static func convertKeys(_ keys: [TypedKey], sourceData: Data, targetData: Data) -> (original: String, converted: String)? {
         var original = "", converted = ""
         for k in keys {
-            guard let sc = translateKeycode(k.keyCode, layoutData: sourceData, shift: k.shift, caps: k.caps),
-                  let tc = translateKeycode(k.keyCode, layoutData: targetData, shift: k.shift, caps: k.caps) else {
-                return nil
+            let sc: Character?, tc: Character?
+            if k.option {
+                // Option layer: both strings must be exactly one real character, else the
+                // on-screen length no longer matches the buffer (dead key, empty, multi-char).
+                sc = optionLayerChar(k.keyCode, shift: k.shift, caps: k.caps, layoutData: sourceData)
+                tc = optionLayerChar(k.keyCode, shift: k.shift, caps: k.caps, layoutData: targetData)
+            } else {
+                sc = translateKeycode(k.keyCode, layoutData: sourceData, shift: k.shift, caps: k.caps)
+                tc = translateKeycode(k.keyCode, layoutData: targetData, shift: k.shift, caps: k.caps)
             }
+            guard let sc, let tc else { return nil }
             original.append(sc)
             converted.append(tc)
         }
@@ -353,6 +366,11 @@ enum DynamicKeyMapping {
             // Скептик 3.2.0: dead-key раскладки (U.S. International): dead-key + база = 2 записи
             // буфера, но 1 символ на экране → backspace по числу символов переберёт. Такой буфер
             // ненадёжен для перепечатки — отказываемся (вызывающий падает на последнее слово).
+            if k.option {
+                guard let sc = optionLayerChar(k.keyCode, shift: k.shift, caps: k.caps, layoutData: sourceData) else { return nil }
+                result.append(sc)
+                continue
+            }
             if isDeadKey(k.keyCode, layoutData: sourceData, shift: k.shift, caps: k.caps) { return nil }
             guard let sc = translateKeycode(k.keyCode, layoutData: sourceData, shift: k.shift, caps: k.caps) else {
                 return nil
@@ -360,6 +378,39 @@ enum DynamicKeyMapping {
             result.append(sc)
         }
         return result
+    }
+
+    /// Option(+Shift/Caps) translation of a key in the given layout, strict: returns a character only
+    /// if UCKeyTranslate (dead keys ENABLED) yields exactly one UTF-16 unit, leaves no pending
+    /// dead-key state and the unit is printable (not control, whitespace or a combining mark).
+    /// A dead key (e.g. Option+E on ABC) returns length 0 + non-zero deadKeyState, so it yields nil.
+    static func optionLayerChar(_ keycode: UInt16, shift: Bool, caps: Bool, layoutData: Data) -> Character? {
+        var deadKeyState: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var length = 0
+        var mods: UInt32 = UInt32(optionKey >> 8) & 0xFF
+        if shift { mods |= UInt32(shiftKey >> 8) & 0xFF }
+        if caps { mods |= UInt32(alphaLock >> 8) & 0xFF }
+        let r = layoutData.withUnsafeBytes { raw -> OSStatus in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return -1 }
+            return UCKeyTranslate(ptr, keycode, UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
+                                  0 /* dead keys enabled */, &deadKeyState, chars.count, &length, &chars)
+        }
+        guard r == noErr, deadKeyState == 0, length == 1,
+              let scalar = UnicodeScalar(chars[0]) else { return nil }
+        if chars[0] < 32 || chars[0] == 0x7F { return nil }
+        let props = scalar.properties
+        if props.isWhitespace || props.generalCategory == .nonspacingMark
+            || props.generalCategory == .spacingMark || props.generalCategory == .enclosingMark { return nil }
+        return Character(scalar)
+    }
+
+    /// optionLayerChar in the CURRENT keyboard layout (nil if the layout data is unavailable).
+    static func currentOptionLayerChar(keyCode: UInt16, shift: Bool, caps: Bool) -> Character? {
+        let currentID = LayoutSwitcher.currentLayoutID()
+        guard let source = LayoutSwitcher.installedLayouts().first(where: { LayoutSwitcher.sourceID($0) == currentID }),
+              let data = layoutDataForSource(source) else { return nil }
+        return optionLayerChar(keyCode, shift: shift, caps: caps, layoutData: data)
     }
 
     /// true — клавиша является dead key в этой раскладке (композиция «мёртвая клавиша + база»),
@@ -383,7 +434,7 @@ enum DynamicKeyMapping {
 
     // MARK: - Private
 
-    private static func layoutDataForSource(_ source: TISInputSource) -> Data? {
+    static func layoutDataForSource(_ source: TISInputSource) -> Data? {
         guard let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
             return nil
         }

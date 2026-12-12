@@ -316,7 +316,13 @@ final class KeyboardMonitor: @unchecked Sendable {
 
     // MARK: - Event Handling
 
-    fileprivate func handleKeyDown(keyCode: UInt16, flags: CGEventFlags, char: Character? = nil) {
+    /// Resolves Option(+Shift/Caps)+key in the current layout to one printable non-dead character,
+    /// or nil. Injectable so tests do not depend on the installed layouts.
+    var optionLayerResolver: (UInt16, Bool, Bool) -> Character? = { code, shift, caps in
+        DynamicKeyMapping.currentOptionLayerChar(keyCode: code, shift: shift, caps: caps)
+    }
+
+    func handleKeyDown(keyCode: UInt16, flags: CGEventFlags, char: Character? = nil) {
         // На части клавиатур Глобус шлёт и keyDown (179): это не печать, хоткей Fn он сбивать
         // не должен (ревью #38).
         if keyCode == KC.globeKeyDown { return }
@@ -376,7 +382,9 @@ final class KeyboardMonitor: @unchecked Sendable {
 
         // Backspace
         if keyCode == KC.backspace {
-            if currentWordLength > 0 {
+            if flags.contains(.maskAlternate) {
+                fullReset()   // Option+Backspace deletes a whole word on screen, buffer no longer matches
+            } else if currentWordLength > 0 {
                 currentWordLength -= 1
                 if !currentWordKeys.isEmpty { currentWordKeys.removeLast() }
                 if !lineKeys.isEmpty { lineKeys.removeLast() }   // #24: синхронно с буфером строки
@@ -388,13 +396,22 @@ final class KeyboardMonitor: @unchecked Sendable {
 
         // (Cmd+A, Cmd+C, Cmd+X и т.п.) могло изменить выделение — сбрасываем наш буфер.
         let modifiers = flags.intersection([.maskCommand, .maskControl, .maskAlternate])
+        let shift = flags.contains(.maskShift), caps = flags.contains(.maskAlphaShift)
+        var option = false
         if !modifiers.isEmpty {
-            fullReset()
-            return
+            // Option alone on a letter key can type a real character (ы ъ э ё on Ukrainian-PC, ß on ABC):
+            // keep it in the word. Dead keys (Option+E/U/N/` on ABC), multi-char or empty results,
+            // and any Cmd/Ctrl combination still reset the buffer.
+            guard modifiers == .maskAlternate, KeyMapping.keycodeToEN[keyCode] != nil,
+                  optionLayerResolver(keyCode, shift, caps) != nil else {
+                fullReset()
+                return
+            }
+            option = true
         }
 
         if KeyMapping.keycodeToEN[keyCode] != nil {
-            let tk = TypedKey(keyCode: keyCode, shift: flags.contains(.maskShift), caps: flags.contains(.maskAlphaShift))
+            let tk = TypedKey(keyCode: keyCode, shift: shift, caps: caps, option: option)
             currentWordKeys.append(tk)
             lineKeys.append(tk)   // #24: буква в буфер строки
             currentWordLength += 1
