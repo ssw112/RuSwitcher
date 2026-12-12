@@ -697,13 +697,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let t = tables, Dict.isAvailable(cur), !capsLock else { return nil }
                 // Набрано не в той раскладке (автоконверсия выключена) — не «чиним» в чужое слово.
                 if Dict.isValidTarget(fullPair.converted.lowercased(), lang: oth) { return nil }
+                // Typo candidates stay strict to the layout language (no uk+ru union): fewer false fixes.
                 let pack = FrequencyPacks.pack(for: cur)
                 return TextFixes.fixTypo(
                     keys: allKeys, typed: fullPair.original,
                     charFor: { t.current[KeyStroke(code: $0, shift: $1)] },
                     isTypedWord: { Dict.isValidTarget($0, lang: cur) },
                     // Пак — первым: двоичный поиск дешевле NSSpellChecker.
-                    isCandidateWord: { (pack?.contains($0) ?? true) && Dict.isValidWord($0, lang: cur) })
+                    isCandidateWord: { (pack?.contains($0) ?? true) && Dict.isValidWord($0, lang: cur, expand: false) })
             },
             isDeniedWord: {
                 let core = LayoutDetector.trailingCoreLength(typed: fullPair.original, converted: fullPair.converted,

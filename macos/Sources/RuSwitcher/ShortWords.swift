@@ -46,6 +46,8 @@ enum ShortWords {
     static func common(_ lang: String) -> Set<String>? {
         switch String(lang.prefix(2)) {
         case "ru": return ru
+        // Cyrillic side checks both languages: there is no uk list, the ru one stands for it.
+        case "uk": return Dict.cyrillicBothDicts ? ru : nil
         case "en": return en
         default:   return nil
         }

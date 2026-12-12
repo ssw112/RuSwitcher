@@ -10,8 +10,11 @@ enum Dict {
     @MainActor private static var cachedLanguages: [String]?
 
     @MainActor static func isAvailable(_ lang: String) -> Bool {
-        let two = String(lang.prefix(2))
-        return FrequencyPacks.pack(for: two) != nil || languages().contains { String($0.prefix(2)) == two }
+        // Cyrillic side: available if either uk or ru is.
+        return dictionaryLanguages(for: lang).contains { l in
+            let two = String(l.prefix(2))
+            return FrequencyPacks.pack(for: two) != nil || languages().contains { String($0.prefix(2)) == two }
+        }
     }
 
     @MainActor private static func languages() -> [String] {
@@ -31,14 +34,34 @@ enum Dict {
         _ = isValidWord("test", lang: "en")
     }
 
+    /// Cyrillic side checks both Ukrainian and Russian dictionaries (UserDefaults
+    /// `ua.cyrillicBothDicts`, default true when the key is absent).
+    static let cyrillicBothDictsKey = "ua.cyrillicBothDicts"
+    static var cyrillicBothDicts: Bool {
+        UserDefaults.standard.object(forKey: cyrillicBothDictsKey) as? Bool ?? true
+    }
+
+    /// Dictionary languages to consult for a detector language. "uk"/"ru" (the code may carry a
+    /// region, e.g. "uk-UA") expand to ["uk", "ru"] when `both` is on; anything else is
+    /// returned unchanged. The expansion is symmetric: it applies to the target side and to
+    /// the "already a real word as typed" side alike.
+    static func dictionaryLanguages(for lang: String, both: Bool = cyrillicBothDicts) -> [String] {
+        let two = String(lang.lowercased().prefix(2))
+        guard both, two == "uk" || two == "ru" else { return [lang] }
+        return ["uk", "ru"]
+    }
+
     /// Годится ли слово как результат конверсии: системный словарь или скачанный частотный
     /// пак (сленг, имена, новые слова). Пак только для этой стороны: в субтитрах есть мусор
     /// («nen», «зна», «истори»), и для набранного слова и разбора хвоста он дал бы ложные
     /// «это слово» — там строгий isValidWord. Короче трёх букв в паке слов нет.
+    /// Cyrillic side: valid in uk OR ru (packs included).
     @MainActor static func isValidTarget(_ word: String, lang: String) -> Bool {
         if word.count >= 4, BrandWords.all.contains(word.lowercased()) { return true }   // #34
-        if word.count >= 3, let pack = FrequencyPacks.pack(for: lang), pack.contains(word.lowercased()) {
-            return true
+        if word.count >= 3 {
+            for l in dictionaryLanguages(for: lang) {
+                if let pack = FrequencyPacks.pack(for: l), pack.contains(word.lowercased()) { return true }
+            }
         }
         return isValidWordOrName(word, lang: lang)
     }
@@ -59,7 +82,23 @@ enum Dict {
     static func capitalizedFirst(_ w: String) -> String { w.prefix(1).uppercased() + w.dropFirst() }
 
     /// true — слово есть в системном словаре языка (орфография корректна).
-    @MainActor static func isValidWord(_ word: String, lang: String) -> Bool {
+    /// For the Cyrillic side (uk/ru) the word is valid if EITHER dictionary accepts it,
+    /// unless `expand` is false (strict single-language check, used for typo candidates).
+    @MainActor static func isValidWord(_ word: String, lang: String, expand: Bool = true) -> Bool {
+        let langs = expand ? dictionaryLanguages(for: lang) : [lang]
+        if langs.count == 1 { return spellOK(word, lang: langs[0]) }
+        // Expanded set: consult only dictionaries that are installed, so a missing one is not
+        // answered by the spell checker's fallback language.
+        for l in langs where isSystemDictionaryInstalled(l) && spellOK(word, lang: l) { return true }
+        return false
+    }
+
+    @MainActor private static func isSystemDictionaryInstalled(_ lang: String) -> Bool {
+        let two = String(lang.prefix(2))
+        return languages().contains { String($0.prefix(2)) == two }
+    }
+
+    @MainActor private static func spellOK(_ word: String, lang: String) -> Bool {
         let range = checker.checkSpelling(of: word, startingAt: 0, language: lang,
                                           wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
         return range.location == NSNotFound
