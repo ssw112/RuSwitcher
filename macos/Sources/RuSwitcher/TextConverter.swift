@@ -170,7 +170,7 @@ final class TextConverter {
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.erase(bsCount, bySelection: bySelection, clearAhead: clearAhead)
-            usleep(8_000)   // короткий зазор стирание→вставка: порядок и так гарантирован очередью HID
+            usleep(Self.eraseInsertGapUs())   // erase→insert gap, see eraseInsertGapUs()
             self.insertText(insert)
             Task { @MainActor in self.isConverting = false }
         }
@@ -229,7 +229,7 @@ final class TextConverter {
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.erase(deleteCount + extra, bySelection: bySelection)
-            usleep(8_000)
+            usleep(Self.eraseInsertGapUs())
             self.insertText(normalized)
             if let k = repostKey {
                 usleep(8_000)
@@ -457,8 +457,8 @@ final class TextConverter {
         rslog("line convert (terminal buffer): \(original.count)→\(converted.count) chars")
         injectQueue.async { [weak self] in
             guard let self else { return }
-            self.backspace(bsCount)
-            usleep(8_000)   // короткий зазор стирание→вставка: порядок и так гарантирован очередью HID
+            self.erase(bsCount, bySelection: false)
+            usleep(Self.eraseInsertGapUs())   // erase→insert gap, see eraseInsertGapUs()
             self.insertText(converted)
             Task { @MainActor in self.isConverting = false }
         }
@@ -500,7 +500,7 @@ final class TextConverter {
         injectQueue.async { [weak self] in
             guard let self else { return }
             self.erase(bs, bySelection: bySelection, clearAhead: clearAhead)
-            usleep(20_000)
+            usleep(Self.eraseInsertGapUs())
             self.insertText(changed)
             Task { @MainActor in self.isConverting = false }
         }
@@ -751,7 +751,7 @@ final class TextConverter {
             injectQueue.async { [weak self] in
                 guard let self else { return }
                 self.erase(bsCount, bySelection: bySelection, clearAhead: clearAhead)
-                usleep(20_000)
+                usleep(Self.eraseInsertGapUs())
                 self.insertText(insert)
                 Task { @MainActor in self.isConverting = false }
             }
@@ -1028,21 +1028,40 @@ final class TextConverter {
 
     /// clearAhead — сначала Delete вперёд: снять подсказку адресной строки (#47, addressBarCaretAtEnd).
     nonisolated private func erase(_ count: Int, bySelection: Bool, clearAhead: Bool = false) {
+        let t0 = DispatchTime.now().uptimeNanoseconds
         if clearAhead {
             simKey(keyCode: KC.forwardDelete, flags: [])
             usleep(500)
         }
         if bySelection { selectBack(count) } else { backspace(count) }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+        rslog("erase: \(count) keys, mode=\(bySelection ? "selection" : "backspace"), \(String(format: "%.1f", ms)) ms")
+    }
+
+    /// Reads an integer UserDefaults setting at use time; 0/absent falls back to `def`, result clamped to `range`.
+    nonisolated private static func tunableUs(_ key: String, def: Int, range: ClosedRange<Int>) -> UInt32 {
+        let v = UserDefaults.standard.integer(forKey: key)
+        return UInt32(min(max(v == 0 ? def : v, range.lowerBound), range.upperBound))
+    }
+
+    /// Pause between each erase key press (Backspace / Shift+Left), µs. Default 2000.
+    nonisolated private static func eraseKeyDelayUs() -> UInt32 {
+        tunableUs("ua.eraseKeyDelayUs", def: 2_000, range: 200...20_000)
+    }
+
+    /// Pause between the end of the erase and the start of the insert, µs. Default 20000.
+    nonisolated private static func eraseInsertGapUs() -> UInt32 {
+        tunableUs("ua.eraseInsertGapUs", def: 20_000, range: 1_000...200_000)
     }
 
     /// Стирает n символов (Backspace × n) — для движка перепечатки.
-    /// Пауза минимальная: порядок доставки гарантирует системная очередь HID, а при
-    /// прежних 3мс/клавишу стирание длинного слова растягивалось на кадры отрисовки —
-    /// пользователь видел «стёрли-и-перепечатали» вместо мгновенной замены.
+    /// Pacing is configurable (ua.eraseKeyDelayUs): under CPU load 500 µs let the target app
+    /// drop Backspaces, leaving wrong-layout letters in front of the inserted word.
     nonisolated private func backspace(_ n: Int) {
+        let delay = Self.eraseKeyDelayUs()
         for _ in 0..<n {
             simKey(keyCode: KC.backspace, flags: [])
-            usleep(500)
+            usleep(delay)
         }
     }
 
@@ -1216,9 +1235,10 @@ final class TextConverter {
 
     /// Выделяет N символов влево (Shift+Left × N)
     nonisolated private func selectBack(_ count: Int) {
+        let delay = Self.eraseKeyDelayUs()
         for _ in 0..<count {
             simKey(keyCode: KC.left, flags: .maskShift)
-            usleep(1_000)
+            usleep(delay)
         }
     }
 
@@ -1250,6 +1270,7 @@ final class TextConverter {
         keyUp.flags = flags
 
         keyDown.post(tap: .cghidEventTap)
+        usleep(300)   // give the target app a moment between keyDown and keyUp
         keyUp.post(tap: .cghidEventTap)
     }
 }
