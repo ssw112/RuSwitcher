@@ -233,9 +233,10 @@ final class KeyboardMonitor: @unchecked Sendable {
 
     /// Завершилось слово на пробеле — если включён хоть один шаг конвейера (автоконверсия,
     /// автозамена, правка), дёргаем авто-путь (async, чтобы не блокировать доставку события).
-    private func fireWordBoundary() {
+    /// byPunctuation: the word ended on a sentence mark (wordEnd.punct) instead of Space.
+    private func fireWordBoundary(byPunctuation: Bool = false) {
         let s = SettingsManager.shared
-        guard s.wordEndOnSpace, s.wordEndPipelineActive else { return }
+        guard byPunctuation ? s.wordEndOnPunct : s.wordEndOnSpace, s.wordEndPipelineActive else { return }
         let cb = onWordBoundary
         DispatchQueue.main.async { cb?() }
     }
@@ -320,6 +321,12 @@ final class KeyboardMonitor: @unchecked Sendable {
     /// or nil. Injectable so tests do not depend on the installed layouts.
     var optionLayerResolver: (UInt16, Bool, Bool) -> Character? = { code, shift, caps in
         DynamicKeyMapping.currentOptionLayerChar(keyCode: code, shift: shift, caps: caps)
+    }
+
+    /// Whether a plain key (keyCode + shift) is sentence punctuation that ends a word in the
+    /// current layout pair. Injectable so tests do not depend on the installed layouts.
+    var punctuationBoundaryResolver: (UInt16, Bool) -> Bool = { code, shift in
+        DynamicKeyMapping.isPunctuationBoundaryKey(keyCode: code, shift: shift)
     }
 
     func handleKeyDown(keyCode: UInt16, flags: CGEventFlags, char: Character? = nil) {
@@ -419,10 +426,33 @@ final class KeyboardMonitor: @unchecked Sendable {
             boundaryCount = 0
             prevWordKeys = []
             playLayoutSoundIfArmed()
+            endWordOnPunctuationIfNeeded(tk)
         } else {
             // Esc, F-клавиши, и т.д. — полный сброс
             fullReset()
         }
+    }
+
+    /// Word end on sentence punctuation (wordEnd.punct): the key was just appended to the word.
+    /// If it is punctuation in the current layout and in the pair (see DynamicKeyMapping.isPunctuationBoundary),
+    /// end the word as Space does, but with boundaryCount 0 (no space typed yet; a later Space
+    /// only bumps the counter because the current word is empty, and never fires again).
+    /// A mark that does not follow a letter or digit key (lone mark, "...") and Option-layer keys never end a word.
+    /// Letter keys are rejected by a static table lookup before any layout call.
+    private func endWordOnPunctuationIfNeeded(_ tk: TypedKey) {
+        guard !tk.option, currentWordKeys.count >= 2,
+              let prev = KeyMapping.keycodeToEN[currentWordKeys[currentWordKeys.count - 2].keyCode],
+              prev.isLetter || prev.isNumber,   // "...", "?!" and "//" after a mark are not words
+              let en = KeyMapping.keycodeToEN[tk.keyCode], !en.isLetter,
+              SettingsManager.shared.wordEndOnPunct,
+              punctuationBoundaryResolver(tk.keyCode, tk.shift) else { return }
+        wordBeforeBoundaryLength = currentWordLength
+        boundaryCount = 0
+        prevWordKeys = currentWordKeys
+        prevWordBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        currentWordLength = 0
+        currentWordKeys = []
+        fireWordBoundary(byPunctuation: true)
     }
 
     /// Обработка символа, проброшенного через удалённый стол (keyCode 0 + юникод).

@@ -124,7 +124,8 @@ final class TextConverter {
         let trailingSpaces: Int
         if !wordKeys.isEmpty {
             keys = wordKeys; trailingSpaces = 0
-        } else if !prevWordKeys.isEmpty && boundaryCount > 0 {
+        } else if !prevWordKeys.isEmpty {
+            // boundaryCount may be 0: the word ended on punctuation and no space was typed yet.
             keys = prevWordKeys; trailingSpaces = boundaryCount
         } else {
             // нет буфера — возможно, выделен мышью старый текст: пусть решает clipboard
@@ -856,8 +857,8 @@ final class TextConverter {
         if wordLength > 0 {
             charCount = wordLength
             usedBoundary = 0
-        } else if prevWordLength > 0 && boundaryCount > 0 {
-            moveLeft(boundaryCount)
+        } else if prevWordLength > 0 {
+            moveLeft(boundaryCount)   // 0 when the word ended on punctuation and no space was typed
             charCount = prevWordLength
             usedBoundary = boundaryCount
         } else {

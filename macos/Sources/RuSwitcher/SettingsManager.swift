@@ -65,6 +65,7 @@ final class SettingsManager: @unchecked Sendable {
         static let wordEndOnSpace = "com.ruswitcher.wordEnd.space"
         static let wordEndOnEnter = "com.ruswitcher.wordEnd.enter"
         static let wordEndOnTab = "com.ruswitcher.wordEnd.tab"
+        static let wordEndOnPunct = "com.ruswitcher.wordEnd.punct"
         static let fixTwoCaps = "com.ruswitcher.fixTwoCaps"
         static let fixTypos = "com.ruswitcher.fixTypos"
         static let abbreviations = "com.ruswitcher.abbreviations"
@@ -456,6 +457,13 @@ final class SettingsManager: @unchecked Sendable {
     var wordEndOnTab: Bool {
         get { defaults.bool(forKey: Keys.wordEndOnTab) }
         set { defaults.set(newValue, forKey: Keys.wordEndOnTab) }
+    }
+    /// Sentence punctuation (. , ! ? ; :) ends the word like Space does, so a word typed in the
+    /// wrong layout converts when the punctuation key is pressed. ON by default. Needs no active
+    /// event tap: the key is never held back, unlike Enter/Tab.
+    var wordEndOnPunct: Bool {
+        get { defaults.object(forKey: Keys.wordEndOnPunct) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.wordEndOnPunct) }
     }
 
     /// «КОгда» → «Когда». По умолчанию ВЫКЛ.

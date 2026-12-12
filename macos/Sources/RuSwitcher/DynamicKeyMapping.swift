@@ -118,6 +118,38 @@ enum DynamicKeyMapping {
         return t
     }
 
+    // MARK: - Punctuation word boundary
+
+    /// Cache of "does this key end a word" per layout pair and current layout (key from boundaryCacheKey()).
+    nonisolated(unsafe) private static var boundaryCache: [String: [KeyStroke: Bool]] = [:]
+
+    /// Pure rule: a key ends a word when it types a sentence mark in at least one layout of the pair
+    /// and neither side is a letter or digit. Keys that are a letter on the other side (ABC '.', ',', ';'
+    /// are ю, б, ж on Ukrainian-PC) stay inside the word: they may be real Cyrillic letters.
+    static func isPunctuationBoundary(current: Character, other: Character) -> Bool {
+        guard !current.isLetter, !current.isNumber, !other.isLetter, !other.isNumber else { return false }
+        return LayoutDetector.sentencePunctuation.contains(current) || LayoutDetector.sentencePunctuation.contains(other)
+    }
+
+    /// True if the key (without Option) ends a word in the current layout pair, see isPunctuationBoundary.
+    /// Hot path (every non-letter keypress): after the first call per layout it is one dictionary lookup
+    /// plus the current layout ID. Main thread only, like the rest of the TIS use here.
+    static func isPunctuationBoundaryKey(keyCode: UInt16, shift: Bool) -> Bool {
+        let settings = SettingsManager.shared
+        let cacheKey = LayoutSwitcher.currentLayoutID() + "|" + settings.layout1ID + "|" + settings.layout2ID
+        let stroke = KeyStroke(code: keyCode, shift: shift)
+        if let table = boundaryCache[cacheKey] { return table[stroke] ?? false }
+        var table: [KeyStroke: Bool] = [:]
+        if let t = pairKeyTables() {
+            for (k, c) in t.current {
+                guard let o = t.other[k] else { continue }
+                if isPunctuationBoundary(current: c, other: o) { table[k] = true }
+            }
+        }
+        boundaryCache[cacheKey] = table
+        return table[stroke] ?? false
+    }
+
     /// Пара, ориентированная НА язык towardLang: target — раскладка этого языка из пары
     /// настроек, source — противоположная. Для SmartConvert, где направление флипа
     /// известно per-word и может не совпадать с «текущая → противоположная».
@@ -282,6 +314,7 @@ enum DynamicKeyMapping {
     static func clearCache() {
         tableCache.removeAll()
         mapCache.removeAll()
+        boundaryCache.removeAll()
     }
 
     /// Статический EN↔RU фолбэк уместен, только когда оба языка пары положительно

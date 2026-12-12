@@ -621,10 +621,11 @@ final class SettingsWindowController {
         y -= 22
         let keyBoxes: [(String, Bool)] = [(L10n.settingsWordEndSpace, s.wordEndOnSpace),
                                           (L10n.settingsWordEndEnter, s.wordEndOnEnter),
-                                          (L10n.settingsWordEndTab, s.wordEndOnTab)]
+                                          (L10n.settingsWordEndTab, s.wordEndOnTab),
+                                          (L10n.settingsWordEndPunct, s.wordEndOnPunct)]
         for (i, (title, on)) in keyBoxes.enumerated() {
             let cb = NSButton(checkboxWithTitle: title, target: self, action: #selector(wordEndKeyChanged))
-            cb.frame = NSRect(x: 40 + CGFloat(i) * 130, y: y - 22, width: 120, height: 22)
+            cb.frame = NSRect(x: 40 + CGFloat(i) * 105, y: y - 22, width: 105, height: 22)
             cb.state = on ? .on : .off
             cb.tag = i
             view.addSubview(cb)
@@ -1165,14 +1166,15 @@ final class SettingsWindowController {
         freqPacksStatus?.stringValue = String(format: L10n.settingsFreqPacksInstalled, list.joined(separator: " · "))
     }
 
-    /// 3.5.0b: Пробел/Enter/Tab. Enter и Tab меняют режим event tap — перезапускаем его.
+    /// 3.5.0b: Пробел/Enter/Tab/знаки препинания. Enter и Tab меняют режим event tap — перезапускаем его.
     @objc private func wordEndKeyChanged(_ sender: NSButton) {
         let on = sender.state == .on
         let s = SettingsManager.shared
         switch sender.tag {
         case 0: s.wordEndOnSpace = on
         case 1: s.wordEndOnEnter = on; onTriggerChanged?()
-        default: s.wordEndOnTab = on; onTriggerChanged?()
+        case 2: s.wordEndOnTab = on; onTriggerChanged?()
+        default: s.wordEndOnPunct = on
         }
     }
 
