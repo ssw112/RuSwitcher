@@ -117,9 +117,11 @@ final class TextConverter {
     /// typedSuffix (issue #33): суффикс КАК НАБРАН, если passthroughSuffix уже
     /// сконвертирован («?»→«,» на Русской — ПК) — для честного отката реконвертом.
     /// Пустой typedSuffix означает «совпадает с passthroughSuffix».
+    /// lookBack: the previous short word (with its space) is erased and retyped in the same
+    /// operation, and lastOriginal/lastConverted cover both words, so reconvert restores both.
     func convert(wordKeys: [TypedKey], prevWordKeys: [TypedKey], boundaryCount: Int,
                  passthroughSuffix: String = "", typedSuffix: String = "",
-                 convertedOverride: String? = nil) -> Bool {
+                 convertedOverride: String? = nil, lookBack: LookBack.Plan? = nil) -> Bool {
         let keys: [TypedKey]
         let trailingSpaces: Int
         if !wordKeys.isEmpty {
@@ -153,15 +155,15 @@ final class TextConverter {
         // issue #33 (скептик, HIGH): в lastOriginal — суффикс КАК НАБРАН, иначе реконверт
         // после «tkrb?»→«елки,» восстанавливал бы «tkrb,» вместо «tkrb?».
         let originalSuffix = typedSuffix.isEmpty ? passthroughSuffix : typedSuffix
-        let onScreen = pair.original + originalSuffix + spaces
+        let onScreen = (lookBack?.original ?? "") + pair.original + originalSuffix + spaces
         // #47: подсказка адресной строки за словом — первый Backspace снимет её, а не букву.
         let probe = completionProbe(onScreen)
         let completion = probe.follows
         let clearAhead = !completion && addressBarCaretAtEnd()
-        let bsCount = keys.count + passthroughSuffix.count + trailingSpaces + (completion ? 1 : 0)
-        let insert = converted + passthroughSuffix + spaces
+        let bsCount = (lookBack?.eraseCount ?? 0) + keys.count + passthroughSuffix.count + trailingSpaces + (completion ? 1 : 0)
+        let insert = (lookBack?.converted ?? "") + converted + passthroughSuffix + spaces
         lastOriginal = onScreen
-        lastConverted = converted + passthroughSuffix + spaces
+        lastConverted = insert
         lastWasBuffer = true
         lastUndoSwitchesLayout = true
         rslog("buffer convert: \(keys.count) keys (+\(passthroughSuffix.count) punct, +\(trailingSpaces) sp\(completion ? ", +1 completion" : "")\(clearAhead ? ", +fwd" : "")) \(probe.info)")

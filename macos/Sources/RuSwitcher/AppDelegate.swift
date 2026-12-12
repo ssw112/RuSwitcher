@@ -505,6 +505,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { body(); return }
             self.keyboardMonitor.withTapSuspended(body)
         }
+        // Look-back must not span an app switch.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keyboardMonitor.clearLookBack() }
+        }
         keyboardMonitor.onUserInput = { [weak self] in self?.caretIndicator?.userTyped() }  // issue #10
         // issue #14: хоткей чистого переключения раскладки (без конверсии). Буфер после
         // явной смены раскладки неактуален — тот же паттерн, что per-app restore и меню.
@@ -580,6 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Скептик #29: НЕ markConverted() — буфер слова нужен, чтобы повторный тап циклил
             // регистр. Чистим reconvert-состояние, иначе следующий реконверт сработал бы по
             // устаревшим lastOriginal/lastConverted и испортил текст.
+            self.keyboardMonitor.clearLookBack()   // case change rewrites the text the snapshot describes
             let keys = self.keyboardMonitor.currentWordKeys
             if self.textConverter.changeCase(wordKeys: keys) {
                 self.textConverter.clearState()
@@ -823,14 +829,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // мусор (RU '?'→'&'). Для проброшенного текста суффикс остаётся литералом.
         let convertedSuffix = keys.allSatisfy({ $0.char != nil })
             ? suffix : DynamicKeyMapping.punctThroughCurrentPair(suffix)
+        let lookBack = lookBackPlan(for: ctx)
         if textConverter.convert(wordKeys: [], prevWordKeys: keys, boundaryCount: bc,
                                  passthroughSuffix: convertedSuffix, typedSuffix: suffix,
-                                 convertedOverride: fixedCore) {
+                                 convertedOverride: fixedCore, lookBack: lookBack) {
+            if let lb = lookBack { rslog("auto: look-back +1 word (len=\(lb.letters))") }
             keyboardMonitor.markConverted()
             LayoutSwitcher.switchToOpposite()
             updateStatusIcon()
-            lastAutoConverted = (pair.original, Date())
+            // After a look-back the undo covers two words: do not offer to except word N alone.
+            lastAutoConverted = lookBack == nil ? (pair.original, Date()) : nil
         }
+    }
+
+    /// Auto look-back: word N is about to convert; decide whether the short word N-1 before it
+    /// converts with it. The monitor guarantees nothing happened between the two words.
+    private func lookBackPlan(for ctx: WordCtx) -> LookBack.Plan? {
+        guard LookBack.enabled(),
+              let prev = keyboardMonitor.lookBackPrev, let cur = keyboardMonitor.lookBack,
+              cur.keys.map(\.keyCode) == ctx.keys.map(\.keyCode) else { return nil }
+        let oth = String(ctx.langs.opposite.prefix(2))
+        let deps = LookBack.Deps(
+            convert: { DynamicKeyMapping.convertKeys($0) },
+            isValidTarget: { Dict.isValidTarget($0, lang: oth) },
+            isValidWord: { Dict.isValidWord($0, lang: oth) },
+            isDenied: { AutoSwitchPolicy.isDeniedWord($0, $1) },
+            punctThroughPair: { DynamicKeyMapping.punctThroughCurrentPair($0) })
+        return LookBack.plan(prev: prev, current: cur,
+                             frontBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                             currentLayoutID: LayoutSwitcher.currentLayoutID(),
+                             maxLetters: LookBack.maxLetters(), deps: deps)
     }
 
     /// Enter/Tab (3.5.0b): решение синхронно в колбэке tap'а (главный поток). true — клавиша
@@ -1031,6 +1059,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateStatusIcon()
         keyboardMonitor.soundArmed = true  // issue #7: следующая буква даст звук раскладки
         keyboardMonitor.resetLineBuffer()  // скептик 3.2.0: не декодировать строку старой раскладкой
+        keyboardMonitor.clearLookBack()    // layout changed between the words
     }
 
     /// Собирает меню статус-бара. Вызывается заново при смене языка интерфейса,

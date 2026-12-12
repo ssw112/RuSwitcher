@@ -63,6 +63,13 @@ final class KeyboardMonitor: @unchecked Sendable {
     /// Фронтмост-приложение на момент границы слова — чтобы авто-путь не перепечатал
     /// в другое поле, если фокус уехал (Cmd-Tab/Spotlight) без клика/Tab.
     private(set) var prevWordBundleID: String?
+    /// Look-back (ua.lookBack): snapshot of the word that just ended, and of the one before it
+    /// (kept only while exactly one space separated them). Cleared by every event that could
+    /// make the screen differ from the keys: see clearLookBack() callers.
+    private(set) var lookBack: LookBackWord?
+    private(set) var lookBackPrev: LookBackWord?
+    /// Layout id at a word end. Injectable for tests.
+    var layoutIDResolver: () -> String = { LayoutSwitcher.currentLayoutID() }
     /// issue #7: взводится при смене раскладки → на первой букве играем звук раскладки.
     var soundArmed = false
 
@@ -212,7 +219,28 @@ final class KeyboardMonitor: @unchecked Sendable {
         currentWordKeys = []
         prevWordKeys = []
         lineKeys = []
+        lookBack = nil; lookBackPrev = nil
         keysTypedSinceConversion = false
+    }
+
+    /// Forget the look-back words: the screen may no longer match the buffered keys
+    /// (Backspace, double space, click, layout change, app switch, case change, any conversion).
+    func clearLookBack() {
+        lookBack = nil
+        lookBackPrev = nil
+    }
+
+    /// A word just ended with `spaces` boundary spaces typed. The word that ended before it
+    /// becomes `lookBackPrev` only if it was followed by exactly one space.
+    private func recordLookBack(keys: [TypedKey], spaces: Int) {
+        lookBackPrev = lookBack?.spaces == 1 ? lookBack : nil
+        let s = SettingsManager.shared
+        guard LookBack.enabled(), s.autoConvert, !keys.isEmpty, keys.allSatisfy({ $0.char == nil }) else {
+            lookBack = nil; lookBackPrev = nil
+            return
+        }
+        lookBack = LookBackWord(keys: keys, spaces: spaces, layoutID: layoutIDResolver(),
+                                bundleID: prevWordBundleID)
     }
 
     /// issue #24 / скептик 3.2.0: системная смена раскладки (globe / Ctrl-Space) не проходит через
@@ -229,6 +257,7 @@ final class KeyboardMonitor: @unchecked Sendable {
         currentWordKeys = []
         prevWordKeys = []
         lineKeys = []
+        lookBack = nil; lookBackPrev = nil
     }
 
     /// Завершилось слово на пробеле — если включён хоть один шаг конвейера (автоконверсия,
@@ -365,9 +394,12 @@ final class KeyboardMonitor: @unchecked Sendable {
                 boundaryCount = 1
                 prevWordKeys = currentWordKeys
                 prevWordBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                recordLookBack(keys: currentWordKeys, spaces: 1)
                 fireWordBoundary()
             } else {
                 boundaryCount += 1
+                // Second space (or a Space after sentence punctuation: 0 -> 1).
+                if lookBack?.spaces == 0 { lookBack?.spaces = 1 } else { lookBack = nil }
             }
             currentWordLength = 0
             currentWordKeys = []
@@ -392,6 +424,7 @@ final class KeyboardMonitor: @unchecked Sendable {
             if flags.contains(.maskAlternate) {
                 fullReset()   // Option+Backspace deletes a whole word on screen, buffer no longer matches
             } else if currentWordLength > 0 {
+                clearLookBack()   // something was deleted between the words
                 currentWordLength -= 1
                 if !currentWordKeys.isEmpty { currentWordKeys.removeLast() }
                 if !lineKeys.isEmpty { lineKeys.removeLast() }   // #24: синхронно с буфером строки
@@ -419,6 +452,8 @@ final class KeyboardMonitor: @unchecked Sendable {
 
         if KeyMapping.keycodeToEN[keyCode] != nil {
             let tk = TypedKey(keyCode: keyCode, shift: shift, caps: caps, option: option)
+            // A letter typed straight after punctuation (no space) glues the words together.
+            if lookBack?.spaces == 0 { clearLookBack() }
             currentWordKeys.append(tk)
             lineKeys.append(tk)   // #24: буква в буфер строки
             currentWordLength += 1
@@ -450,6 +485,7 @@ final class KeyboardMonitor: @unchecked Sendable {
         boundaryCount = 0
         prevWordKeys = currentWordKeys
         prevWordBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        recordLookBack(keys: currentWordKeys, spaces: 0)
         currentWordLength = 0
         currentWordKeys = []
         fireWordBoundary(byPunctuation: true)
@@ -459,6 +495,7 @@ final class KeyboardMonitor: @unchecked Sendable {
     /// Работаем по самому символу: пробел — граница слова, backspace — откат,
     /// буква — кладём реальный символ в буфер (конверсия пойдёт по нему, см. convertKeys).
     private func handleForwardedChar(_ ch: Character) {
+        clearLookBack()   // remote text is retyped by the other instance
         // Пробел — граница слова (как локальный keyCode space)
         if ch == " " {
             if currentWordLength > 0 {
